@@ -44,7 +44,6 @@ def tmp_steps(tmp_path_factory) -> dict[str, Path]:
     from build123d import (
         BuildPart,
         Box,
-        Cylinder,
         Hole,
         Locations,
         Mode,

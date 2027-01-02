@@ -111,3 +111,74 @@ def test_generation_input_embeds_drawing_png(tmp_path):
     assert [p.name for p in image_files] == ["input.png"]
     assert shape_pngs == []
     assert wants_shape is False
+
+
+def test_editing_report_displays_actual_axis_weights_and_grid_type(tmp_path):
+    """Editing cards display real EDITING_AXIS_WEIGHTS (0.6 / 0.3 / 0.1) and match grid group."""
+    from cadgenbench.eval.report.single_run import generate_html
+
+    res_dir = tmp_path / "run" / "edit_01"
+    res_dir.mkdir(parents=True)
+    run = {
+        "run_dir": tmp_path / "run",
+        "timestamp": "20260701_000000",
+        "params": {},
+        "run_summary": {},
+        "fixtures": [
+            {
+                "name": "edit_01",
+                "result": {
+                    "status": "valid",
+                    "cad_score": 0.72,
+                    "gt_metrics": {
+                        "shape_similarity_score": 0.90,
+                        "shape_surface_distance_f1": 0.91,
+                        "shape_volume_iou": 0.89,
+                    },
+                    "interface_metrics": {"score": 0.8, "contexts": {"1": {}}},
+                    "topology_metrics": {
+                        "score": 1.0,
+                        "candidate": {"b0": 1, "b1": 0, "b2": 0},
+                        "gt": {"b0": 1, "b1": 0, "b2": 0},
+                    },
+                    "edit_metrics": {
+                        "shape_similarity_renormalized": 0.6333,
+                        "shape_similarity_baseline": 0.7273,
+                        "axis_weights": {
+                            "shape": 0.6,
+                            "interface": 0.3,
+                            "topology": 0.1,
+                        },
+                    },
+                },
+                "result_dir": res_dir,
+                "gt_dir": None,
+            }
+        ],
+    }
+
+    html_out = generate_html(run)
+    assert "weighted 0.6 / 0.3 / 0.1 over 3 components" in html_out
+    assert "0.5 / 0.3 / 0.2" not in html_out
+    assert 'data-type="editing"' in html_out
+
+
+def test_image_dims_attr_parses_png_and_webp_and_ignores_stubs(tmp_path):
+    """_image_dims_attr extracts PNG and animated-WebP dimensions without Pillow."""
+    from PIL import Image
+    from cadgenbench.eval.report.single_run import _image_dims_attr
+
+    png_path = tmp_path / "iso.png"
+    Image.new("RGB", (320, 240), (120, 130, 140)).save(png_path, format="PNG")
+    assert _image_dims_attr(png_path) == ' width="320" height="240"'
+
+    webp_path = tmp_path / "edit_diff.webp"
+    f0 = Image.new("RGB", (256, 192), (200, 30, 30))
+    f1 = Image.new("RGB", (256, 192), (30, 30, 200))
+    f0.save(webp_path, format="WEBP", save_all=True, append_images=[f1], duration=100)
+    assert _image_dims_attr(webp_path) == ' width="256" height="192"'
+
+    stub_path = tmp_path / "stub.png"
+    stub_path.write_bytes(b"\x89PNG\r\n\x1a\n")
+    assert _image_dims_attr(stub_path) == ""
+    assert _image_dims_attr(tmp_path / "missing.png") == ""

@@ -107,12 +107,21 @@ def compute_edit_baseline(input_step: str | Path, gt_step: str | Path) -> dict:
     input_step = Path(input_step)
     gt_step = Path(gt_step)
 
+    import tempfile
+
     # Align + score in one call. When the input carries a trusted mesh sidecar
     # (the benchmark case), compare_step_files aligns the *cached* mesh and
-    # never re-tessellates the STEP — so an input our mesher can't cleanly
+    # never re-tessellates the STEP -- so an input our mesher can't cleanly
     # tessellate no longer derails the no-op baseline. For an untrusted input
-    # it falls back to the STEP-export alignment path.
-    comparison = compare_step_files(input_step, gt_step, align=True)
+    # it falls back to the STEP-export alignment path, writing the temporary
+    # aligned STEP into a scratch dir instead of polluting input_step.parent.
+    with tempfile.TemporaryDirectory(prefix="cadgenbench_baseline_") as tmp:
+        comparison = compare_step_files(
+            input_step,
+            gt_step,
+            align=True,
+            aligned_output=Path(tmp) / f"{input_step.stem}_aligned.step",
+        )
     ar_rmse = comparison.alignment_rmse
 
     scores = comparison.scores

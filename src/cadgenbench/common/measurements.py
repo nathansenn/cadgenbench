@@ -90,13 +90,14 @@ def measure_step(step_path: str | Path) -> Measurements:
 
     try:
         shape = import_step(str(step_path))
+        wrapped = None if shape is None else shape.wrapped
     except Exception as exc:
         raise RuntimeError(f"Failed to load STEP file: {step_path}") from exc
 
-    if shape is None or not shape.wrapped:
+    if not wrapped or (hasattr(wrapped, "IsNull") and wrapped.IsNull()):
         raise RuntimeError(f"STEP file produced no geometry: {step_path}")
 
-    return _measure_wrapped(shape.wrapped)
+    return _measure_wrapped(wrapped)
 
 
 def _measure_wrapped(wrapped) -> Measurements:  # type: ignore[no-untyped-def]

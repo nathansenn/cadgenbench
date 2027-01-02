@@ -42,10 +42,7 @@ from pathlib import Path
 
 import yaml
 
-from cadgenbench.baseline import AgentConfig, AgentResult, run_agent
-from cadgenbench.baseline.llm import LLMClient
-from cadgenbench.eval.evaluate import evaluate_candidate_only, evaluate_result
-from cadgenbench.eval.shape_similarity import METRIC_DISPLAY
+from cadgenbench.baseline.types import AgentConfig, AgentResult
 
 # Output dir is always relative to cwd (the repo root).  Users that need a
 # different location pass --output-dir.
@@ -186,6 +183,8 @@ def run(args: argparse.Namespace) -> int:
         limit=args.limit,
     )
 
+    from cadgenbench.baseline.llm import LLMClient
+
     parallel = max(1, args.parallel)
     resolved_model = LLMClient(model=args.model).model
 
@@ -307,6 +306,8 @@ def _print_metric_summary(data: dict, *, printer) -> None:
 
 def _metric_summary_lines(data: dict) -> list[str]:
     """Build summary lines for one fixture's metric output."""
+    from cadgenbench.eval.shape_similarity import METRIC_DISPLAY
+
     lines: list[str] = []
     validation = data.get("validation") or {}
     is_valid = validation.get("is_valid")
@@ -363,6 +364,9 @@ def _run_one_task(
     run_dir: Path,
 ) -> tuple[str, AgentResult, list[str]]:
     """Run one fixture and return its logs plus baseline result."""
+    from cadgenbench.baseline.agent import run_agent
+    from cadgenbench.eval.evaluate import evaluate_candidate_only, evaluate_result
+
     name = task["name"]
     description = task["description"]
     task_type = task.get("task_type", "generation")

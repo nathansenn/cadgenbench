@@ -74,6 +74,7 @@ from cadgenbench.common.artifacts import (
     sidecar_path_for,
     write_mesh_sidecar,
 )
+from cadgenbench.common.mesh import MeshSanityError
 from cadgenbench.common.profiling import note, phase
 from cadgenbench.common.validity import analyze_step
 from cadgenbench.eval.edit_baseline import (
@@ -82,6 +83,14 @@ from cadgenbench.eval.edit_baseline import (
     read_edit_baseline,
     renormalize_shape,
 )
+from cadgenbench.eval.interface_match import (
+    InterfaceMatchArtifacts,
+    SubVolume,
+    best_iou_in_context,
+    discover_sub_volumes,
+)
+from cadgenbench.eval.shape_similarity import compare_step_files
+from cadgenbench.eval.topo_match import topo_match
 
 # Per-axis weights applied to ``cad_score`` for generation fixtures.
 # Topology is toned down (it is comparatively easy to score well here, so
@@ -92,15 +101,6 @@ GENERATION_AXIS_WEIGHTS: dict[str, float] = {
     "interface": 0.4,
     "topology": 0.2,
 }
-from cadgenbench.eval.interface_match import (
-    InterfaceMatchArtifacts,
-    SubVolume,
-    best_iou_in_context,
-    discover_sub_volumes,
-)
-from cadgenbench.eval.shape_similarity import compare_step_files
-from cadgenbench.eval.topo_match import topo_match
-from cadgenbench.common.mesh import MeshSanityError
 
 logger = logging.getLogger(__name__)
 
@@ -264,6 +264,16 @@ def evaluate_result(
     scores = comparison.scores
 
     # --- Interface match (aligned candidate; only when jig files exist) -----
+    sub_volumes = discover_sub_volumes(gt_dir)
+    interface_artifacts = (
+        InterfaceMatchArtifacts(
+            gt_step=gt_step,
+            sub_volumes=sub_volumes,
+            gt_artifacts=gt_artifacts,
+        )
+        if sub_volumes
+        else None
+    )
     with phase("interface", tag=name):
         interface_metrics = _interface_metrics_dict(
             aligned_step,
@@ -271,6 +281,7 @@ def evaluate_result(
             gt_step,
             candidate_artifacts=aligned_artifacts,
             gt_artifacts=gt_artifacts,
+            interface_artifacts=interface_artifacts,
         )
     if interface_metrics:
         _maybe_render_interface_overlay(
@@ -279,6 +290,8 @@ def evaluate_result(
             gt_step,
             result_dir / "interface_overlay.png",
             candidate_artifacts=aligned_artifacts,
+            gt_artifacts=gt_artifacts,
+            interface_artifacts=interface_artifacts,
         )
 
     # --- Topology match (Betti b0/b1/b2 on the tessellated boundary) --------
@@ -564,6 +577,8 @@ def _maybe_render_interface_overlay(
     output_png: Path,
     *,
     candidate_artifacts=None,
+    gt_artifacts=None,
+    interface_artifacts: InterfaceMatchArtifacts | None = None,
 ) -> None:
     """Render an overlay PNG of the candidate vs each mating region.
 
@@ -587,7 +602,11 @@ def _maybe_render_interface_overlay(
             render_part_with_subvolumes,
         )
 
-        sub_volumes = discover_sub_volumes(fixture_dir)
+        sub_volumes = (
+            interface_artifacts.sub_volumes
+            if interface_artifacts is not None
+            else discover_sub_volumes(fixture_dir)
+        )
         if not sub_volumes:
             return
         images = render_part_with_subvolumes(
@@ -595,6 +614,8 @@ def _maybe_render_interface_overlay(
             sub_volumes,
             gt_step=gt_step,
             candidate_artifacts=candidate_artifacts,
+            gt_artifacts=gt_artifacts,
+            interface_artifacts=interface_artifacts,
             views=("iso", "top", "front", "right"),
             width=512,
             height=384,

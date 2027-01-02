@@ -31,12 +31,16 @@ from __future__ import annotations
 
 import argparse
 import base64
+import functools
 import html
 import json
 import mimetypes
+import struct
 from pathlib import Path
 
 import yaml
+
+from cadgenbench.common.axes_gizmo import gizmo_svg
 
 VIEWS = ["iso", "front", "top", "right", "bottom"]
 
@@ -63,12 +67,15 @@ def _data_gt_dir() -> Path:
     return data_gt_dir()
 
 
-try:
-    from cadgenbench.eval.shape_similarity import METRIC_DISPLAY
-except Exception:
-    METRIC_DISPLAY = {}  # type: ignore[assignment]
+@functools.lru_cache(maxsize=1)
+def _metric_display() -> dict:
+    """Lazily load ``METRIC_DISPLAY`` so CLI ``--help`` stays numpy-free."""
+    try:
+        from cadgenbench.eval.shape_similarity import METRIC_DISPLAY
 
-from cadgenbench.common.axes_gizmo import gizmo_svg
+        return METRIC_DISPLAY
+    except Exception:  # noqa: BLE001
+        return {}
 
 
 # ---------------------------------------------------------------------------
@@ -80,6 +87,40 @@ def _data_uri(path: Path) -> str | None:
         return None
     mime = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
     return f"data:{mime};base64,{base64.b64encode(path.read_bytes()).decode()}"
+
+
+def _image_dims_attr(path: Path | None) -> str:
+    """Return ``' width="W" height="H"'`` from PNG/WebP header bytes, or ``""``.
+
+    Reads at most 32 bytes (no Pillow import) so browsers can size detail-card
+    images during layout without blocking on synchronous base64 image decode or
+    shifting layout when lazy images stream in.
+    """
+    if path is None or not path.is_file():
+        return ""
+    try:
+        with path.open("rb") as fh:
+            hdr = fh.read(32)
+    except OSError:
+        return ""
+    w = h = 0
+    if len(hdr) >= 24 and hdr[:8] == b"\x89PNG\r\n\x1a\n" and hdr[12:16] == b"IHDR":
+        w, h = struct.unpack(">II", hdr[16:24])
+    elif len(hdr) >= 30 and hdr[:4] == b"RIFF" and hdr[8:12] == b"WEBP":
+        chunk = hdr[12:16]
+        if chunk == b"VP8X":
+            w = int.from_bytes(hdr[24:27], "little") + 1
+            h = int.from_bytes(hdr[27:30], "little") + 1
+        elif chunk == b"VP8 " and hdr[23:26] == b"\x9d\x01\x2a":
+            raw_w, raw_h = struct.unpack("<HH", hdr[26:30])
+            w, h = raw_w & 0x3FFF, raw_h & 0x3FFF
+        elif chunk == b"VP8L" and hdr[20] == 0x2F:
+            bits = int.from_bytes(hdr[21:25], "little")
+            w = (bits & 0x3FFF) + 1
+            h = ((bits >> 14) & 0x3FFF) + 1
+    if w > 0 and h > 0:
+        return f' width="{w}" height="{h}"'
+    return ""
 
 
 def _input_src(img_path: Path, inputs_dir: Path | None, base_url: str | None) -> str | None:
@@ -101,7 +142,7 @@ def _input_src(img_path: Path, inputs_dir: Path | None, base_url: str | None) ->
 
 
 def _fmt_metric(key: str, value: float) -> str:
-    meta = METRIC_DISPLAY.get(key)
+    meta = _metric_display().get(key)
     if meta:
         return f"{format(value, meta.fmt)}{meta.suffix}"
     return f"{value:.2f}"
@@ -322,11 +363,13 @@ def _images_html(pngs: list[Path], *, base_url: str | None = None) -> str:
     parts = ['<div class="images">']
     for vp in pngs:
         src = f"{base_url}/{vp.name}" if base_url else _data_uri(vp)
+        dims = _image_dims_attr(vp)
         giz = gizmo_svg(vp.stem)
         giz_html = f'<span class="axis-giz">{giz}</span>' if giz else ""
         parts.append(
             f'<div class="view"><span class="imgwrap">'
-            f'<img src="{src}" alt="{vp.stem}" class="zoomable" loading="lazy">'
+            f'<img src="{src}" alt="{vp.stem}" class="zoomable" '
+            f'loading="lazy" decoding="async"{dims}>'
             f"{giz_html}</span>"
             f"<span>{vp.stem}</span></div>"
         )
@@ -375,19 +418,21 @@ def _render_gt_edit_diff(gt_dir: Path | None, *, base_url: str | None = None) ->
     portable report, which never ships the GT answer key) so the caller falls
     back to the static GT views.
     """
+    gt_webp = gt_dir / "renders" / GT_EDIT_DIFF_WEBP if gt_dir else None
     if base_url:
         src: str | None = f"{base_url}/renders/{GT_EDIT_DIFF_WEBP}"
     else:
-        if not gt_dir:
+        if gt_webp is None:
             return None
-        src = _data_uri(gt_dir / "renders" / GT_EDIT_DIFF_WEBP)
+        src = _data_uri(gt_webp)
         if not src:
             return None
+    dims = _image_dims_attr(gt_webp)
     return (
         '<div class="images">'
         '<div class="view"><span class="imgwrap">'
         f'<img src="{src}" alt="ground truth (edit diff)" class="zoomable" '
-        'loading="lazy"></span><span>correct change</span></div>'
+        f'loading="lazy" decoding="async"{dims}></span><span>correct change</span></div>'
         "</div>"
     )
 
@@ -405,12 +450,13 @@ def _render_output_images(result_dir: Path, *, base_url: str | None = None) -> s
 def _edit_diff_tile(path: Path, label: str, *, base_url: str | None) -> str:
     """One edit-diff tile (image + caption), matching the view-grid tile markup."""
     src = f"{base_url}/{path.name}" if base_url else _data_uri(path)
+    dims = _image_dims_attr(path)
     gizmo = gizmo_svg(path.stem)
     gizmo_html = f'<span class="axis-giz">{gizmo}</span>' if gizmo else ""
     return (
         f'<div class="view"><span class="imgwrap">'
         f'<img src="{src}" alt="{html.escape(label)}" class="zoomable" '
-        f'loading="lazy">{gizmo_html}</span>'
+        f'loading="lazy" decoding="async"{dims}>{gizmo_html}</span>'
         f"<span>{html.escape(label)}</span></div>"
     )
 
@@ -540,7 +586,12 @@ def _render_fixture_card(
     # for a valid candidate, so an invalid/missing output would otherwise fall
     # back to the generation layout. Keying off the GT-side baseline keeps the
     # Input | GT | Output shape identical whether or not there is an output.
-    from cadgenbench.eval.edit_baseline import EDIT_BASELINE_NAME  # noqa: PLC0415
+    from cadgenbench.eval.edit_baseline import (
+        EDIT_BASELINE_NAME,
+        EDITING_AXIS_WEIGHTS,
+    )
+    from cadgenbench.eval.evaluate import GENERATION_AXIS_WEIGHTS
+
     is_editing_fixture = is_editing or (
         gt_dir is not None and (gt_dir / EDIT_BASELINE_NAME).exists()
     )
@@ -548,12 +599,13 @@ def _render_fixture_card(
     # Shape sub-metrics (Surface Distance F1 / Volume IoU). Rendered as the Shape
     # Similarity pill's own sub-line (like Topo's "cand vs gt"), so the
     # breakdown sits with the metric it explains rather than on a separate row.
+    metric_display = _metric_display()
     component_keys = ("shape_surface_distance_f1", "shape_volume_iou")
     _component_pairs = [
         (k, gt_m.get(k)) for k in component_keys if gt_m.get(k) is not None
     ]
     components_str = " &middot; ".join(
-        f"{html.escape(METRIC_DISPLAY[k].label if k in METRIC_DISPLAY else k)}: "
+        f"{html.escape(metric_display[k].label if k in metric_display else k)}: "
         f"{_fmt_metric(k, v)}"
         for k, v in _component_pairs
     )
@@ -563,7 +615,15 @@ def _render_fixture_card(
         )
         p.append('<div class="headline-metrics">')
         if cad_score is not None:
-            weights = "0.5 / 0.3 / 0.2" if is_editing else "0.4 / 0.4 / 0.2"
+            axis_weights = (
+                edit_m.get("axis_weights") or EDITING_AXIS_WEIGHTS
+                if is_editing
+                else GENERATION_AXIS_WEIGHTS
+            )
+            weights = " / ".join(
+                f"{float(axis_weights[k]):g}"
+                for k in ("shape", "interface", "topology")
+            )
             cad_sub = f"weighted {weights} over {n_components} components"
             p.append(
                 f'<div class="headline-pill headline-cad">'
@@ -634,9 +694,10 @@ def _render_fixture_card(
         for img_path in input_imgs:
             src = _input_src(img_path, inputs_dir, input_base)
             if src:
+                dims = _image_dims_attr(img_path)
                 p.append(
                     f'<img src="{src}" alt="input" class="input-img zoomable" '
-                    f'loading="lazy">'
+                    f'loading="lazy" decoding="async"{dims}>'
                 )
         # Editing tasks: show the starting shape's canonical views
         # (same grid as GT/Output). Falls back to a note if the render
@@ -704,6 +765,7 @@ def _render_fixture_card(
             else _data_uri(overlay)
         )
         if src:
+            dims = _image_dims_attr(overlay)
             p.append('<div class="iface-overlay">')
             p.append(
                 "<h3>Interface overlay "
@@ -711,7 +773,8 @@ def _render_fixture_card(
             )
             p.append(
                 f'<img src="{src}" alt="interface overlay" '
-                f'class="iface-overlay-img zoomable" loading="lazy">'
+                f'class="iface-overlay-img zoomable" loading="lazy" '
+                f'decoding="async"{dims}>'
             )
             p.append("</div>")
 
@@ -806,7 +869,13 @@ def _grid_card(
     if gt_dir:
         _text, image_files, shape_pngs, wants_shape = _load_description(gt_dir)
         inputs_dir = _inputs_dir_for(gt_dir)
-    is_editing = wants_shape
+    from cadgenbench.eval.edit_baseline import EDIT_BASELINE_NAME
+
+    is_editing = (
+        wants_shape
+        or bool(result.get("edit_metrics"))
+        or (gt_dir is not None and (gt_dir / EDIT_BASELINE_NAME).exists())
+    )
 
     # Input still: editing -> starting-shape iso render; generation -> drawing.
     in_src: str | None = None
@@ -1001,15 +1070,17 @@ h2 { margin-top: 0; }
 .images { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
 .view { text-align: center; }
 .view .imgwrap { position: relative; display: inline-block; line-height: 0; }
-.view img { max-height: 180px; border: 1px solid #ddd; border-radius: 4px;
-            display: block; }
+.view img { max-height: 180px; width: auto; height: auto; border: 1px solid #ddd;
+            border-radius: 4px; display: block; }
 .view span { display: block; font-size: 0.7em; color: #888; margin-top: 2px; }
 /* Orientation gizmo overlaid in the corner of each render tile. Wrapper is
    inline-block so the absolute gizmo pins to the image, not the column. */
 .axis-giz { position: absolute; left: 4px; bottom: 4px; pointer-events: none;
             line-height: 0; }
-.input-img { max-height: 250px; max-width: 100%; border: 1px solid #ddd; border-radius: 4px; }
-.edit-diff-img { display: block; max-width: 100%; border: 1px solid #ddd; border-radius: 4px; margin: 8px 0; }
+.input-img { max-height: 250px; max-width: 100%; width: auto; height: auto;
+             border: 1px solid #ddd; border-radius: 4px; }
+.edit-diff-img { display: block; max-width: 100%; height: auto; border: 1px solid #ddd;
+                 border-radius: 4px; margin: 8px 0; }
 .pdf-embed { width: 100%; height: 400px; border: 1px solid #ddd;
              border-radius: 4px; margin-top: 8px; }
 
@@ -1060,8 +1131,8 @@ h2 { margin-top: 0; }
 .legend-chip { display: inline-block; width: 11px; height: 11px;
                border-radius: 3px; vertical-align: middle;
                margin: 0 5px 0 14px; border: 1px solid rgba(0,0,0,0.18); }
-.iface-overlay-img { max-width: 100%; border: 1px solid #ddd; border-radius: 4px;
-                     display: block; }
+.iface-overlay-img { max-width: 100%; height: auto; border: 1px solid #ddd;
+                     border-radius: 4px; display: block; }
 .meta-bar   { background: #fff8e1; }
 .wt-metric  { font-weight: 500; color: #e65100; }
 .iface-bar  { background: #ede7f6; }
@@ -1173,30 +1244,39 @@ _GRID_CSS = """\
 
 JS = """\
 let currentIdx = -1;
-const total = document.querySelectorAll('.fixture-card').length;
+const cards = Array.from(document.querySelectorAll('.fixture-card'));
+const total = cards.length;
+const summaryViewEl = document.getElementById('summary-view');
+const detailViewEl = document.getElementById('detail-view');
+const prevBtnEl = document.getElementById('prev-btn');
+const nextBtnEl = document.getElementById('next-btn');
+const fixtureLabelEl = document.getElementById('fixture-label');
 
 function showSummary() {
-  document.getElementById('summary-view').style.display = '';
-  document.getElementById('detail-view').style.display = 'none';
+  if (currentIdx >= 0 && currentIdx < total) cards[currentIdx].style.display = 'none';
+  summaryViewEl.style.display = '';
+  detailViewEl.style.display = 'none';
   currentIdx = -1;
 }
 
 function showDetail(idx) {
   if (idx < 0 || idx >= total) return;
-  document.getElementById('summary-view').style.display = 'none';
-  document.getElementById('detail-view').style.display = '';
-  document.querySelectorAll('.fixture-card').forEach(c => c.style.display = 'none');
-  document.querySelectorAll('.fixture-card')[idx].style.display = '';
+  summaryViewEl.style.display = 'none';
+  detailViewEl.style.display = '';
+  if (currentIdx >= 0 && currentIdx < total && currentIdx !== idx) {
+    cards[currentIdx].style.display = 'none';
+  }
+  cards[idx].style.display = '';
   currentIdx = idx;
   updateNav();
   window.scrollTo(0, 0);
 }
 
 function updateNav() {
-  document.getElementById('prev-btn').disabled = (currentIdx <= 0);
-  document.getElementById('next-btn').disabled = (currentIdx >= total - 1);
+  prevBtnEl.disabled = (currentIdx <= 0);
+  nextBtnEl.disabled = (currentIdx >= total - 1);
   const names = window._fixtureNames || [];
-  document.getElementById('fixture-label').textContent =
+  fixtureLabelEl.textContent =
     (currentIdx + 1) + ' / ' + total + ': ' + (names[currentIdx] || '');
 }
 
@@ -1247,29 +1327,39 @@ _GRID_JS = """\
 // just shown/hidden.
 (function gridFilter() {
   let query = '', typeFilter = 'all';
-  const total = document.querySelectorAll('.gcard').length;
+  const groups = Array.from(document.querySelectorAll('#groups .ggroup')).map(function(g) {
+    const key = g.dataset.group;
+    return {
+      el: g,
+      badge: g.querySelector('[data-count-for="' + key + '"]'),
+      cards: Array.from(g.querySelectorAll('.gcard')).map(function(c) {
+        return { el: c, type: c.dataset.type, nameLower: (c.dataset.name || '').toLowerCase() };
+      }),
+    };
+  });
+  const total = groups.reduce(function(acc, g) { return acc + g.cards.length; }, 0);
   if (!total) return;
+  const empty = document.getElementById('grid-empty');
+  const note = document.getElementById('grid-count-note');
 
   function apply() {
     const q = query.trim().toLowerCase();
     let shown = 0;
-    document.querySelectorAll('#groups .ggroup').forEach(function(g) {
-      const key = g.dataset.group;
+    for (let gi = 0; gi < groups.length; gi++) {
+      const g = groups[gi];
       let vis = 0;
-      g.querySelectorAll('.gcard').forEach(function(c) {
-        const ok = (typeFilter === 'all' || c.dataset.type === typeFilter) &&
-                   (!q || c.dataset.name.toLowerCase().includes(q));
-        c.style.display = ok ? '' : 'none';
+      for (let ci = 0; ci < g.cards.length; ci++) {
+        const c = g.cards[ci];
+        const ok = (typeFilter === 'all' || c.type === typeFilter) &&
+                   (!q || c.nameLower.includes(q));
+        c.el.style.display = ok ? '' : 'none';
         if (ok) vis++;
-      });
-      g.style.display = vis ? '' : 'none';
-      const badge = g.querySelector('[data-count-for="' + key + '"]');
-      if (badge) badge.textContent = vis;
+      }
+      g.el.style.display = vis ? '' : 'none';
+      if (g.badge) g.badge.textContent = vis;
       shown += vis;
-    });
-    const empty = document.getElementById('grid-empty');
+    }
     if (empty) empty.style.display = shown ? 'none' : '';
-    const note = document.getElementById('grid-count-note');
     if (note) note.textContent = shown + ' of ' + total + ' shown';
   }
 
@@ -1278,14 +1368,17 @@ _GRID_JS = """\
     query = e.target.value; apply();
   });
   const seg = document.getElementById('grid-seg');
-  if (seg) seg.querySelectorAll('button').forEach(function(b) {
-    b.addEventListener('click', function() {
-      seg.querySelectorAll('button').forEach(function(x) { x.classList.remove('on'); });
-      b.classList.add('on');
-      typeFilter = b.dataset.type;
-      apply();
+  if (seg) {
+    const segBtns = Array.from(seg.querySelectorAll('button'));
+    segBtns.forEach(function(b) {
+      b.addEventListener('click', function() {
+        for (let i = 0; i < segBtns.length; i++) segBtns[i].classList.remove('on');
+        b.classList.add('on');
+        typeFilter = b.dataset.type;
+        apply();
+      });
     });
-  });
+  }
   apply();
 })();
 """

@@ -19,7 +19,6 @@ gets a render + validity check of its output each turn, and signals
 completion with ``[DONE]``.
 """
 
-from cadgenbench.baseline.agent import run_agent
 from cadgenbench.baseline.types import (
     AgentConfig,
     AgentResult,
@@ -29,10 +28,18 @@ from cadgenbench.baseline.types import (
 )
 
 __all__ = [
-    "run_agent",
     "AgentConfig",
     "AgentResult",
     "CodeExecution",
     "TurnRecord",
+    "run_agent",
     "save_conversation",
 ]
+
+
+def __getattr__(name: str):
+    if name == "run_agent":
+        from cadgenbench.baseline.agent import run_agent
+
+        return run_agent
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

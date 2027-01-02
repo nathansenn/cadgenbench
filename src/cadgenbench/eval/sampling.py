@@ -153,10 +153,13 @@ def vertex_normals(verts: np.ndarray, tris: np.ndarray) -> np.ndarray:
     v1 = verts[tris[:, 1]]
     v2 = verts[tris[:, 2]]
     cross = np.cross(v1 - v0, v2 - v0)
-    vn = np.zeros((verts.shape[0], 3), dtype=np.float64)
-    np.add.at(vn, tris[:, 0], cross)
-    np.add.at(vn, tris[:, 1], cross)
-    np.add.at(vn, tris[:, 2], cross)
+    n_v = verts.shape[0]
+    idx = tris.reshape(-1)
+    weights = np.repeat(cross, 3, axis=0)
+    vn = np.column_stack([
+        np.bincount(idx, weights=weights[:, axis], minlength=n_v)
+        for axis in range(3)
+    ])
     return vn / np.maximum(np.linalg.norm(vn, axis=1, keepdims=True), 1e-12)
 
 
@@ -270,13 +273,14 @@ def _load_occ_shape(step_path: Path):
 
     try:
         shape = import_step(str(step_path))
+        wrapped = None if shape is None else shape.wrapped
     except Exception as exc:
         raise RuntimeError(f"Failed to load STEP file: {step_path}") from exc
 
-    if shape is None or not shape.wrapped:
+    if not wrapped or (hasattr(wrapped, "IsNull") and wrapped.IsNull()):
         raise RuntimeError(f"STEP file produced no geometry: {step_path}")
 
-    return solids_only(shape.wrapped)
+    return solids_only(wrapped)
 
 
 def _tessellate(
@@ -399,12 +403,15 @@ def _area_weighted_sample(
         # Area-weighted vertex normals (cross = 2*area * unit facet normal, so
         # accumulating it per vertex weights by area), then barycentric-blend
         # them at each sample. Continuous in the triangulation.
-        vertex_normals = np.zeros_like(verts)
-        np.add.at(vertex_normals, tris[:, 0], cross)
-        np.add.at(vertex_normals, tris[:, 1], cross)
-        np.add.at(vertex_normals, tris[:, 2], cross)
-        vn = vertex_normals / np.maximum(
-            np.linalg.norm(vertex_normals, axis=1, keepdims=True), 1e-12,
+        n_v = verts.shape[0]
+        idx = tris.reshape(-1)
+        weights = np.repeat(cross, 3, axis=0)
+        v_normals = np.column_stack([
+            np.bincount(idx, weights=weights[:, axis], minlength=n_v)
+            for axis in range(3)
+        ])
+        vn = v_normals / np.maximum(
+            np.linalg.norm(v_normals, axis=1, keepdims=True), 1e-12,
         )
         t = tris[chosen]
         normals = u[:, None] * vn[t[:, 0]] + v[:, None] * vn[t[:, 1]] + w[:, None] * vn[t[:, 2]]

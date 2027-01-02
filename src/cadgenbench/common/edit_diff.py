@@ -420,17 +420,17 @@ def render_edit_diff_turntables(
     from cadgenbench.common.viewer import (  # noqa: PLC0415
         _diff_bbox,
         _encode_webp,
-        _render_turntable_frames,
+        _render_turntable_images,
     )
 
     shapes = build_edit_diff_shapes(gt_mesh, candidate_mesh)
 
     def _webp(bbox_min: np.ndarray, bbox_max: np.ndarray) -> bytes:
-        frames_png = _render_turntable_frames(
+        frames_img = _render_turntable_images(
             shapes=shapes, bbox_min=bbox_min, bbox_max=bbox_max,
             frames=frames, width=width, height=height,
         )
-        return _encode_webp(frames_png, duration_ms=duration_ms, quality=quality)
+        return _encode_webp(frames_img, duration_ms=duration_ms, quality=quality)
 
     full_min, full_max = _diff_bbox(gt_mesh, candidate_mesh)
     full_webp = _webp(full_min, full_max)
@@ -476,13 +476,13 @@ def render_gt_edit_diff_turntable(
     from cadgenbench.common.viewer import (  # noqa: PLC0415
         _diff_bbox,
         _encode_webp,
-        _render_turntable_frames,
+        _render_turntable_images,
     )
 
     shapes = build_gt_edit_diff_shapes(gt_mesh, input_mesh)
     full_min, full_max = _diff_bbox(gt_mesh, input_mesh)
-    frames_png = _render_turntable_frames(
+    frames_img = _render_turntable_images(
         shapes=shapes, bbox_min=full_min, bbox_max=full_max,
         frames=frames, width=width, height=height,
     )
-    return _encode_webp(frames_png, duration_ms=duration_ms, quality=quality)
+    return _encode_webp(frames_img, duration_ms=duration_ms, quality=quality)

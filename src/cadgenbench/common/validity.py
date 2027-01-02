@@ -151,14 +151,14 @@ AnalysisResult = ValidityResult
 #
 # Ground truth is asserted to clear all three (a GT that trips one is an
 # authoring bug, surfaced as a loud exception rather than a silent zero).
-MAX_TRIANGLES = int(os.environ.get("CADGENBENCH_MAX_TRIANGLES", 1_000_000))
+MAX_TRIANGLES = int(os.environ.get("CADGENBENCH_MAX_TRIANGLES", "1000000"))
 MAX_STEP_FILE_BYTES = int(
-    os.environ.get("CADGENBENCH_MAX_STEP_FILE_BYTES", 50_000_000),
+    os.environ.get("CADGENBENCH_MAX_STEP_FILE_BYTES", "50000000"),
 )
 # Wall-clock seconds per individual mesh. <= 0 disables process isolation and
 # meshes in-process (useful for debugging / constrained CI); the deterministic
 # ceilings still apply.
-MESH_TIMEOUT_S = float(os.environ.get("CADGENBENCH_MESH_TIMEOUT_S", 180.0))
+MESH_TIMEOUT_S = float(os.environ.get("CADGENBENCH_MESH_TIMEOUT_S", "180.0"))
 
 
 class MeshTimeoutError(RuntimeError):
@@ -294,13 +294,14 @@ def _load_step_wrapped(step_path: str | Path):  # type: ignore[no-untyped-def]
 
     try:
         shape = import_step(str(step_path))
+        wrapped = None if shape is None else shape.wrapped
     except Exception as exc:
         raise RuntimeError(f"Failed to load STEP file: {step_path}") from exc
 
-    if shape is None or not shape.wrapped:
+    if not wrapped or (hasattr(wrapped, "IsNull") and wrapped.IsNull()):
         raise RuntimeError(f"STEP file produced no geometry: {step_path}")
 
-    return shape.wrapped
+    return wrapped
 
 
 def _validate_wrapped(

@@ -252,10 +252,12 @@ def _execute_python(
         stderr = result.stderr
         error_text = None if success else (stderr.strip() or f"Exit code {result.returncode}")
     except subprocess.TimeoutExpired as exc:
+        from cadgenbench.baseline.types import _as_text
+
         duration = time.monotonic() - t0
         success = False
-        stdout = exc.stdout or ""
-        stderr = exc.stderr or ""
+        stdout = _as_text(exc.stdout) if exc.stdout else ""
+        stderr = _as_text(exc.stderr) if exc.stderr else ""
         # Keep any partial stderr captured before the kill: a traceback in
         # progress often shows where the script hung.
         error_text = f"Script timed out after {timeout}s"

@@ -93,6 +93,8 @@ def render_part_with_subvolumes(
     *,
     gt_step: str | Path,
     candidate_artifacts=None,
+    gt_artifacts=None,
+    interface_artifacts: InterfaceMatchArtifacts | None = None,
     views: tuple[str, ...] = ("iso",),
     width: int = 1024,
     height: int = 768,
@@ -127,8 +129,10 @@ def render_part_with_subvolumes(
     part_artifacts = candidate_artifacts or StepArtifacts(part_step)
     part_manifold = part_artifacts.manifold()
 
-    interface_artifacts = InterfaceMatchArtifacts(
-        gt_step=Path(gt_step), sub_volumes=sub_volumes,
+    interface_artifacts = interface_artifacts or InterfaceMatchArtifacts(
+        gt_step=Path(gt_step),
+        sub_volumes=sub_volumes,
+        gt_artifacts=gt_artifacts,
     )
 
     meshes: list[Mesh] = [part_artifacts.mesh()]

@@ -6,7 +6,6 @@ through the real shape-similarity path (no rendering involved).
 """
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
@@ -167,6 +166,7 @@ def test_compute_baseline_identical_input_gt_scores_near_perfect() -> None:
     baseline = compute_edit_baseline(gt, gt)
     assert baseline["cadgenbench_version"] == __version__
     assert baseline["shape_similarity_score"] > 0.97
+    assert not (gt.parent / "gt_aligned.step").exists()
 
 
 def test_compute_baseline_real_edit_has_resolvable_headroom() -> None:
@@ -178,3 +178,4 @@ def test_compute_baseline_real_edit_has_resolvable_headroom() -> None:
     b = baseline["shape_similarity_score"]
     assert 0.0 < b < 1.0
     assert (1.0 - b) >= EDIT_HEADROOM_FLOOR
+    assert not (other.parent / "broken_3_no_hole_aligned.step").exists()

@@ -7,9 +7,7 @@ import pytest
 
 from cadgenbench.common.mesh import Mesh
 from cadgenbench.common.viewer import (
-    CAMERA_PRESETS,
     DEFAULT_VIEWS,
-    RenderedImage,
     mesh_diff,
     render_mesh_diff,
     render_mesh_diff_turntable_webp,
@@ -162,13 +160,23 @@ class TestRenderMeshDiff:
             assert img.data[:8] == PNG_MAGIC
 
     def test_diff_turntable_is_animated_webp(self) -> None:
-        gt = _box_mesh()
-        candidate = _box_mesh(offset=(2.0, 0.0, 0.0))
+        import io
+        from PIL import Image
+
+        gt = _box_mesh(extents=(10.0, 20.0, 30.0))
+        candidate = _box_mesh(extents=(10.0, 20.0, 30.0), offset=(2.0, 0.0, 0.0))
         data = render_mesh_diff_turntable_webp(
             gt, candidate, frames=6, width=128, height=128,
         )
         assert data[:4] == WEBP_MAGIC_RIFF
         assert data[8:12] == WEBP_MAGIC_WEBP
+        with Image.open(io.BytesIO(data)) as im:
+            assert getattr(im, "n_frames", 1) == 6
+            hashes = set()
+            for idx in range(6):
+                im.seek(idx)
+                hashes.add(hashlib.sha256(im.convert("RGB").tobytes()).hexdigest())
+            assert len(hashes) >= 4, "turntable frames must actually orbit the camera"
 
     def test_diff_empty_candidate_raises(self) -> None:
         empty = Mesh(

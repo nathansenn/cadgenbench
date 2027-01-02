@@ -211,7 +211,9 @@ def _align_points_with_selector(
 ) -> tuple[np.ndarray, np.ndarray, float]:
     """Refine identity + all PCA candidates and pick by shape agreement."""
     identity = (np.eye(3, dtype=np.float64), np.zeros(3, dtype=np.float64))
-    candidates = [identity, *_pca_align_candidates(source, target)]
+    # Every candidate is refined and scored below, so sorting the 24 PCA
+    # orientations up front with 24 full KD-tree queries is wasted work.
+    candidates = [identity, *_pca_align_candidates_unsorted(source, target)]
     return _refine_alignment_candidates(
         source,
         target,
@@ -236,32 +238,57 @@ def _refine_alignment_candidates(
     """Refine every candidate with ICP and pick the best pose by shape agreement.
 
     Selection narrows by surface F1, then by capped Chamfer (geometry), each
-    within a tie tolerance; among the poses that remain genuinely tied — the
-    near-symmetric cases — the smallest rotation wins. This keeps the pose
+    within a tie tolerance; among the poses that remain genuinely tied (the
+    near-symmetric cases) the smallest rotation wins. This keeps the pose
     deterministic and stable across point-sampling seeds.
     """
     if not candidates:
         raise ValueError("alignment requires at least one initial candidate")
 
+    # Precompute the multi-scale Open3D point clouds + target normals and the
+    # selector KD-trees once instead of rebuilding them per candidate.
+    pyramid = _prepare_icp_pyramid(
+        source, target, max_iter=icp_max_iter, tolerance=icp_tolerance,
+    )
+    sel_src = np.asarray(selector_source, dtype=np.float64)
+    sel_tgt = np.asarray(selector_target, dtype=np.float64)
+    diag = float(np.linalg.norm(np.ptp(sel_tgt, axis=0)))
+    threshold = max(1e-6, 0.01 * diag)
+    cap = max(1e-6, 0.02 * diag)
+    tree_t = cKDTree(sel_tgt)
+    tree_s = cKDTree(sel_src)
+
     scored: list[tuple[float, float, float, np.ndarray, np.ndarray]] = []
     for R_c, t_c in candidates:
-        R_ref, t_ref = _open3d_multiscale_icp(
-            source, target, R_c, t_c, max_iter=icp_max_iter, tolerance=icp_tolerance,
+        R_ref, t_ref = _run_multiscale_icp_pyramid(pyramid, R_c, t_c)
+        poses = (
+            ((R_c, t_c),)
+            if np.allclose(R_ref, R_c, atol=1e-12) and np.allclose(t_ref, t_c, atol=1e-12)
+            else ((R_c, t_c), (R_ref, t_ref))
         )
-        for R, t in ((R_c, t_c), (R_ref, t_ref)):
+        for R, t in poses:
             f1, capped_chamfer, _ = _shape_agreement_selector(
-                selector_source, selector_target, R, t,
+                sel_src,
+                sel_tgt,
+                R,
+                t,
+                tree_s=tree_s,
+                tree_t=tree_t,
+                threshold=threshold,
+                cap=cap,
             )
             scored.append((f1, capped_chamfer, _rotation_angle(R), R, t))
 
-    diag = float(np.linalg.norm(np.ptp(selector_target, axis=0)))
     best_f1 = max(s[0] for s in scored)
     f1_ties = [s for s in scored if s[0] >= best_f1 - _TIE_F1_TOLERANCE]
     min_chamfer = min(s[1] for s in f1_ties)
     geom_ties = [s for s in f1_ties if s[1] <= min_chamfer + _TIE_CHAMFER_FRACTION * diag]
     geom_ties.sort(key=lambda s: (s[2], s[1]))  # least rotation, then Chamfer
     _f1, _chamfer, _angle, R_best, t_best = geom_ties[0]
-    _, point_rmse = _point_distance_rmse(source, target, R_best, t_best)
+    rmse_tree = tree_t if selector_target is target else None
+    _, point_rmse = _point_distance_rmse(
+        source, target, R_best, t_best, target_tree=rmse_tree,
+    )
     return R_best, t_best, point_rmse
 
 
@@ -270,16 +297,14 @@ def _rotation_angle(R: np.ndarray) -> float:
     return float(np.arccos(np.clip((np.trace(R) - 1.0) / 2.0, -1.0, 1.0)))
 
 
-def _open3d_multiscale_icp(
+def _prepare_icp_pyramid(
     source: np.ndarray,
     target: np.ndarray,
-    R_init: np.ndarray,
-    t_init: np.ndarray,
     *,
     max_iter: int,
     tolerance: float,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Refine one rigid candidate with Open3D multi-scale point-to-plane ICP."""
+) -> list[tuple[float, object, object, object, object]]:
+    """Build the 3-scale downsampled point clouds + target normals once."""
     import open3d as o3d
 
     src = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(np.asarray(source, dtype=np.float64)))
@@ -293,28 +318,60 @@ def _open3d_multiscale_icp(
     # Preserve the requested budget exactly after rounding.
     iterations[-1] += max(0, max_iter - int(iterations.sum()))
 
-    T = _transform_from_rt(R_init, t_init)
+    levels: list[tuple[float, object, object, object, object]] = []
     for scale, n_iter in zip(scales, iterations, strict=True):
-        src_d = src.voxel_down_sample(float(scale))
-        tgt_d = tgt.voxel_down_sample(float(scale))
-        _estimate_o3d_normals(src_d)
+        s = float(scale)
+        src_d = src.voxel_down_sample(s)
+        tgt_d = tgt.voxel_down_sample(s)
+        # Point-to-plane ICP only reads target normals.
         _estimate_o3d_normals(tgt_d)
-        kernel = o3d.pipelines.registration.TukeyLoss(k=float(scale))
+        kernel = o3d.pipelines.registration.TukeyLoss(k=s)
+        est = o3d.pipelines.registration.TransformationEstimationPointToPlane(kernel)
+        criteria = o3d.pipelines.registration.ICPConvergenceCriteria(
+            relative_fitness=tolerance,
+            relative_rmse=tolerance,
+            max_iteration=int(n_iter),
+        )
+        levels.append((s * 2.0, src_d, tgt_d, est, criteria))
+    return levels
+
+
+def _run_multiscale_icp_pyramid(
+    pyramid: list[tuple[float, object, object, object, object]],
+    R_init: np.ndarray,
+    t_init: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Refine one rigid candidate across a precomputed multi-scale pyramid."""
+    import open3d as o3d
+
+    T = _transform_from_rt(R_init, t_init)
+    for max_corr, src_d, tgt_d, est, criteria in pyramid:
         reg = o3d.pipelines.registration.registration_icp(
             src_d,
             tgt_d,
-            max_correspondence_distance=float(scale * 2.0),
+            max_correspondence_distance=max_corr,
             init=T,
-            estimation_method=o3d.pipelines.registration.TransformationEstimationPointToPlane(kernel),
-            criteria=o3d.pipelines.registration.ICPConvergenceCriteria(
-                relative_fitness=tolerance,
-                relative_rmse=tolerance,
-                max_iteration=int(n_iter),
-            ),
+            estimation_method=est,
+            criteria=criteria,
         )
         T = np.asarray(reg.transformation, dtype=np.float64)
-
     return _rt_from_transform(T)
+
+
+def _open3d_multiscale_icp(
+    source: np.ndarray,
+    target: np.ndarray,
+    R_init: np.ndarray,
+    t_init: np.ndarray,
+    *,
+    max_iter: int,
+    tolerance: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Refine one rigid candidate with Open3D multi-scale point-to-plane ICP."""
+    pyramid = _prepare_icp_pyramid(
+        source, target, max_iter=max_iter, tolerance=tolerance,
+    )
+    return _run_multiscale_icp_pyramid(pyramid, R_init, t_init)
 
 
 def _estimate_o3d_normals(point_cloud) -> None:  # type: ignore[no-untyped-def]
@@ -330,17 +387,30 @@ def _shape_agreement_selector(
     target: np.ndarray,
     R: np.ndarray,
     t: np.ndarray,
+    *,
+    tree_s: cKDTree | None = None,
+    tree_t: cKDTree | None = None,
+    threshold: float | None = None,
+    cap: float | None = None,
 ) -> tuple[float, float, float]:
     """Return ``(F1, capped symmetric Chamfer, point RMSE)`` for candidate selection."""
-    transformed = (R @ source.T).T + t
-    diag = float(np.linalg.norm(np.ptp(target, axis=0)))
-    threshold = max(1e-6, 0.01 * diag)
-    cap = max(1e-6, 0.02 * diag)
+    transformed = source @ R.T + t
+    if threshold is None or cap is None:
+        diag = float(np.linalg.norm(np.ptp(target, axis=0)))
+        if threshold is None:
+            threshold = max(1e-6, 0.01 * diag)
+        if cap is None:
+            cap = max(1e-6, 0.02 * diag)
 
-    tree_t = cKDTree(target)
-    tree_s = cKDTree(transformed)
+    if tree_t is None:
+        tree_t = cKDTree(target)
     s_to_t, _ = tree_t.query(transformed)
-    t_to_s, _ = tree_s.query(target)
+    if tree_s is not None:
+        # For orthogonal R, ||(R s + t) - y|| == ||s - R^T (y - t)||, avoiding
+        # rebuilding a KD-tree over the transformed source on every candidate.
+        t_to_s, _ = tree_s.query((target - t) @ R)
+    else:
+        t_to_s, _ = cKDTree(transformed).query(target)
 
     precision = float((s_to_t <= threshold).mean())
     recall = float((t_to_s <= threshold).mean())
@@ -359,10 +429,13 @@ def _point_distance_rmse(
     target: np.ndarray,
     R: np.ndarray,
     t: np.ndarray,
+    *,
+    target_tree: cKDTree | None = None,
 ) -> tuple[float, float]:
     """Return one-way nearest-neighbor mean distance and RMSE after transform."""
-    transformed = (R @ source.T).T + t
-    dists, _ = cKDTree(target).query(transformed)
+    transformed = source @ R.T + t
+    tree = target_tree if target_tree is not None else cKDTree(target)
+    dists, _ = tree.query(transformed)
     return float(dists.mean()), float(np.sqrt(np.mean(dists ** 2)))
 
 
@@ -417,6 +490,30 @@ def _build_octahedral_candidates() -> list[np.ndarray]:
     return _OCTAHEDRAL_CANDIDATES
 
 
+def _pca_align_candidates_unsorted(
+    src_pts: np.ndarray,
+    tgt_pts: np.ndarray,
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Return all 24 octahedral PCA candidates in canonical group order.
+
+    Each entry is ``(R, t)`` such that ``R @ src + t ≈ tgt`` (approximately).
+    Used when every candidate is refined and scored downstream so the 24
+    preliminary KD-tree queries of :func:`_pca_align_candidates` are unnecessary.
+    """
+    src_center = src_pts.mean(axis=0)
+    tgt_center = tgt_pts.mean(axis=0)
+
+    src_axes = _principal_axes(src_pts - src_center)
+    tgt_axes = _principal_axes(tgt_pts - tgt_center)
+
+    out: list[tuple[np.ndarray, np.ndarray]] = []
+    for C in _build_octahedral_candidates():
+        R_cand = tgt_axes @ C @ src_axes.T
+        t_cand = tgt_center - R_cand @ src_center
+        out.append((R_cand, t_cand))
+    return out
+
+
 def _pca_align_candidates(
     src_pts: np.ndarray,
     tgt_pts: np.ndarray,
@@ -432,20 +529,12 @@ def _pca_align_candidates(
     src_c = src_pts - src_center
     tgt_c = tgt_pts - tgt_center
 
-    src_axes = _principal_axes(src_c)
-    tgt_axes = _principal_axes(tgt_c)
-
-    candidates = _build_octahedral_candidates()
     tgt_tree = cKDTree(tgt_c)
-
     scored: list[tuple[float, np.ndarray, np.ndarray]] = []
-    for C in candidates:
-        R_cand = tgt_axes @ C @ src_axes.T
-        transformed = (R_cand @ src_c.T).T
+    for R_cand, t_cand in _pca_align_candidates_unsorted(src_pts, tgt_pts):
+        transformed = src_c @ R_cand.T
         dists, _ = tgt_tree.query(transformed)
-        cost = dists.mean()
-        t_cand = tgt_center - R_cand @ src_center
-        scored.append((cost, R_cand, t_cand))
+        scored.append((float(dists.mean()), R_cand, t_cand))
 
     scored.sort(key=lambda x: x[0])
     return [(R, t) for _, R, t in scored]
