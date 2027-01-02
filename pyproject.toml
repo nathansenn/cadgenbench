@@ -10,11 +10,12 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
-    # BREP / STEP authoring + reading. Pulls cadquery-ocp (OCP) as a
-    # transitive dep; manylinux + macOS wheels both exist on PyPI as of
-    # build123d 0.10 / cadquery-ocp 7.9, so the entire stack installs via
-    # pip with no conda-forge detour.
-    "build123d>=0.10.0",
+    # BREP / STEP authoring + reading. Pulls cadquery-ocp-novtk (OCP 7.9) as a
+    # transitive dep on 0.11-0.12; manylinux + macOS wheels both exist on PyPI,
+    # so the entire stack installs via pip with no conda-forge detour. Capped
+    # below 0.13 because 0.13-0.14 moved to OCCT 8.0 (breaking OCP 7.x APIs)
+    # and 0.15 replaced OCP with nanocct.
+    "build123d>=0.10.0,<0.13.0",
     # CAD geometry + mesh utilities (shared by the benchmark and the baseline)
     "trimesh",
     "manifold3d",
@@ -42,7 +43,7 @@ baseline = [
     # The reference baseline agent talks to LLM providers via LiteLLM and
     # loads API keys from .env via python-dotenv. Not needed for evaluating
     # candidate submissions produced by some other generator.
-    "litellm",
+    "litellm!=1.107.0",
     "python-dotenv",
 ]
 cadquery = [
@@ -70,7 +71,7 @@ packages = ["src/cadgenbench"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src"]
+pythonpath = ["src", "."]
 filterwarnings = [
     "ignore::DeprecationWarning:ezdxf",
 ]

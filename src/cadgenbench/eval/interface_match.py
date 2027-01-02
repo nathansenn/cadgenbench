@@ -593,7 +593,24 @@ def best_iou_in_context(
     ]
 
     per_sv = {c.name: 0.0 for c in caches}
-    tasks = [(pose, c) for pose in poses for c in candidate_regions]
+    # Evaluate the zero pose first: any sub-volume that already saturates at
+    # 1.0 (the mathematical upper bound) or has an empty candidate region
+    # (vol_C <= 0, always 0.0) cannot improve at any later pose and can skip
+    # the rest of the bounded search without changing the result.
+    first_pose = poses[0]
+    for c in candidate_regions:
+        if c.vol_C > 0:
+            per_sv[c.name] = _iou_with_candidate_region(c, first_pose)
+
+    remaining_poses = poses[1:]
+    active = [
+        c for c in candidate_regions
+        if c.vol_C > 0 and per_sv[c.name] < 1.0
+    ]
+    if not remaining_poses or not active:
+        return per_sv
+
+    tasks = [(pose, c) for pose in remaining_poses for c in active]
     if workers > 1 and len(tasks) > 1:
         from concurrent.futures import ThreadPoolExecutor
 
@@ -610,10 +627,17 @@ def best_iou_in_context(
                 if iou > per_sv[name]:
                     per_sv[name] = iou
     else:
-        for pose, c in tasks:
-            iou = _iou_with_candidate_region(c, pose)
-            if iou > per_sv[c.name]:
-                per_sv[c.name] = iou
+        for pose in remaining_poses:
+            still_active: list[_CandidateRegionCache] = []
+            for c in active:
+                iou = _iou_with_candidate_region(c, pose)
+                if iou > per_sv[c.name]:
+                    per_sv[c.name] = iou
+                if per_sv[c.name] < 1.0:
+                    still_active.append(c)
+            if not still_active:
+                break
+            active = still_active
     return per_sv
 
 

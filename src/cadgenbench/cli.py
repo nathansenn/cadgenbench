@@ -85,9 +85,16 @@ def _register_baseline_subcommand(
     The baseline agent transitively imports litellm + python-dotenv,
     which only ship with the ``cadgenbench[baseline]`` extra. An
     eval-only install (e.g. a leaderboard Space) doesn't need them,
-    so ``ImportError`` here is non-fatal: the subcommand is simply
-    not registered, and ``cadgenbench --help`` won't list it.
+    so missing extras are non-fatal: the subcommand is simply not
+    registered, and ``cadgenbench --help`` won't list it.
     """
+    import importlib.util
+
+    if (
+        importlib.util.find_spec("litellm") is None
+        or importlib.util.find_spec("dotenv") is None
+    ):
+        return None
     try:
         from cadgenbench.baseline._cli import add_subparser as add_baseline_run
         from cadgenbench.baseline.package import (

@@ -135,7 +135,9 @@ cadgenbench baseline run --all --parallel 4 --model openai/gpt-5.5
 ```
 
 By default the baseline writes `build123d` Python and exports `output.step`
-(`--backend build123d`). You can also target CadQuery (also STEP/BREP):
+(`--backend build123d`). You can also target CadQuery (also STEP/BREP) by
+installing the optional `cadquery` extra (`pip install -e ".[baseline,cadquery]"`)
+or pointing `CADGENBENCH_CADQUERY_PYTHON` at a CadQuery interpreter:
 
 ```bash
 cadgenbench baseline run 101 --backend cadquery --model openai/gpt-5.5

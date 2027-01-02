@@ -105,7 +105,8 @@ class TestIdentityAlignment:
 class TestKnownTransform:
 
     @pytest.fixture(scope="class")
-    def transformed_box(self) -> tuple[str, str, np.ndarray, np.ndarray]:
+    @staticmethod
+    def transformed_box() -> tuple[str, str, np.ndarray, np.ndarray]:
         R = _rotation_matrix((1, 1, 1), 37)
         t = np.array([10.0, -5.0, 3.0])
         src = _make_box()
@@ -148,7 +149,8 @@ class TestKnownTransform:
 class TestSymmetricCube:
 
     @pytest.fixture(scope="class")
-    def transformed_cube(self) -> tuple[str, str]:
+    @staticmethod
+    def transformed_cube() -> tuple[str, str]:
         R = _rotation_matrix((0, 0, 1), 73)
         t = np.array([5.0, -3.0, 7.0])
         src = _make_cube()
@@ -175,7 +177,8 @@ class TestSymmetricCube:
 class TestAsymmetricLBracket:
 
     @pytest.fixture(scope="class")
-    def transformed_l(self) -> tuple[str, str, np.ndarray]:
+    @staticmethod
+    def transformed_l() -> tuple[str, str, np.ndarray]:
         R = _rotation_matrix((1, 0, 0), 45)
         t = np.array([0.0, 0.0, 0.0])
         src = _make_l_bracket()
@@ -224,7 +227,8 @@ class TestDeformedShape:
 class TestScaleMismatch:
 
     @pytest.fixture(scope="class")
-    def boxes_different_scale(self) -> tuple[str, str]:
+    @staticmethod
+    def boxes_different_scale() -> tuple[str, str]:
         small = _make_box(10, 10, 10)
         big = _make_box(20, 20, 20)
         return small, big

@@ -13,7 +13,7 @@ No other files are required: no description, no metadata, no sub-volumes.
 
 The candidate is a **BREP / STEP** file, validated against the CAD validity
 gate (well-formed, watertight BREP that meshes into a closed manifold). The
-authoring tool is up to you — any kernel that exports STEP works (the baseline
+authoring tool is up to you: any kernel that exports STEP works (the baseline
 agent supports build123d and CadQuery).
 
 The grader reads the candidate, aligns it rigidly to the ground truth, and

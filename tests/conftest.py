@@ -51,7 +51,7 @@ def _make_sphere(r: float = 10) -> str:
 
 def _make_l_bracket() -> str:
     """L-shaped bracket: asymmetric mass distribution but near-cubic bbox."""
-    from build123d import Box, BuildPart, Locations, Mode, export_step
+    from build123d import Box, BuildPart, Locations, export_step
 
     path = _ensure_fixtures_dir() / "l_bracket.step"
     if not path.exists():

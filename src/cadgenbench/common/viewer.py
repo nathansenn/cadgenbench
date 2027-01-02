@@ -62,7 +62,7 @@ from cadgenbench.common.camera_presets import (
 from cadgenbench.common.mesh import (
     Mesh,
     deflection_for_bbox,
-    tessellate_step,
+    tessellate_shape,
 )
 from cadgenbench.common.profiling import phase
 
@@ -283,7 +283,7 @@ def render_mesh_turntable_webp(
     bbox_min = mesh.vertices.min(axis=0)
     bbox_max = mesh.vertices.max(axis=0)
     body = _mesh_to_polydata(mesh)
-    pngs = _render_turntable_frames(
+    frames_img = _render_turntable_images(
         shapes=[(body, body_rgb, 1.0)],
         bbox_min=bbox_min,
         bbox_max=bbox_max,
@@ -291,7 +291,7 @@ def render_mesh_turntable_webp(
         width=width,
         height=height,
     )
-    return _encode_webp(pngs, duration_ms=duration_ms, quality=quality)
+    return _encode_webp(frames_img, duration_ms=duration_ms, quality=quality)
 
 
 # WebP compression effort. Fixed at 3 on purpose: it is the single value
@@ -304,15 +304,27 @@ def render_mesh_turntable_webp(
 _WEBP_METHOD = 3
 
 
-def _encode_webp(pngs: list[bytes], *, duration_ms: int, quality: int) -> bytes:
-    """Encode PNG frames into a looping animated WebP.
+def _encode_webp(
+    frames_in: Sequence[bytes | Image.Image],
+    *,
+    duration_ms: int,
+    quality: int,
+) -> bytes:
+    """Encode PIL images or PNG frame bytes into a looping animated WebP.
 
     WebP is truecolor (no 256-colour palette, so the grey shading ramp keeps
     its contrast) and compresses frame-to-frame deltas like a video codec, so
     a high frame count stays small. Compression effort is fixed at
     :data:`_WEBP_METHOD` (see its note) so every artifact encodes identically.
     """
-    frames = [Image.open(io.BytesIO(png)).convert("RGB") for png in pngs]
+    frames = [
+        (
+            (f if f.mode == "RGB" else f.convert("RGB"))
+            if isinstance(f, Image.Image)
+            else Image.open(io.BytesIO(f)).convert("RGB")
+        )
+        for f in frames_in
+    ]
     buf = io.BytesIO()
     frames[0].save(
         buf,
@@ -549,7 +561,7 @@ def render_mesh_diff_turntable_webp(
     diff = mesh_diff(gt_mesh, candidate_mesh, tol_mm=tol_mm)
     shapes = _diff_shapes(candidate_mesh, diff, ghost_rgb)
     bbox_min, bbox_max = _diff_bbox(gt_mesh, candidate_mesh)
-    pngs = _render_turntable_frames(
+    frames_img = _render_turntable_images(
         shapes=shapes,
         bbox_min=bbox_min,
         bbox_max=bbox_max,
@@ -557,7 +569,7 @@ def render_mesh_diff_turntable_webp(
         width=width,
         height=height,
     )
-    return _encode_webp(pngs, duration_ms=duration_ms, quality=quality)
+    return _encode_webp(frames_img, duration_ms=duration_ms, quality=quality)
 
 
 def render_steps(
@@ -718,8 +730,12 @@ def _tessellate(step_path: Path) -> Mesh:
         raise FileNotFoundError(f"STEP file not found: {step_path}")
     from build123d import import_step
 
-    shape = import_step(str(step_path))
-    if shape is None or not shape.wrapped:
+    try:
+        shape = import_step(str(step_path))
+        wrapped = None if shape is None else shape.wrapped
+    except Exception as exc:
+        raise RuntimeError(f"Failed to load STEP file: {step_path}") from exc
+    if not wrapped or (hasattr(wrapped, "IsNull") and wrapped.IsNull()):
         raise RuntimeError(f"STEP file produced no geometry: {step_path}")
     bb = shape.bounding_box()
     diag = float(
@@ -727,7 +743,7 @@ def _tessellate(step_path: Path) -> Mesh:
             np.array([bb.max.X - bb.min.X, bb.max.Y - bb.min.Y, bb.max.Z - bb.min.Z]),
         )
     )
-    return tessellate_step(step_path, deflection_for_bbox(diag))
+    return tessellate_shape(wrapped, deflection_for_bbox(diag))
 
 
 def _mesh_to_polydata(mesh: Mesh) -> pv.PolyData:
@@ -948,12 +964,13 @@ def _render_views(
 ) -> list[bytes]:
     """Render every *view* of *shapes* as PNG bytes.
 
-    Use a fresh ``pv.Plotter`` per view. Reusing one plotter and mutating only
-    the camera looked faster, but VTK/PyVista can return stale screenshots
-    after camera changes on the headless backends we use for eval, causing
-    ``front`` / ``top`` / ``right`` files to contain the first (usually ``iso``)
-    view. A per-view plotter is slower but makes the output images independent
-    by construction.
+    Reuses a single off-screen ``pv.Plotter`` across *views* and explicitly
+    calls ``reset_camera_clipping_range()`` + ``render()`` after every camera
+    update before ``screenshot()`` (PyVista's ``screenshot()`` only invokes
+    ``render()`` on the first call, so without an explicit render subsequent
+    views would read back the stale framebuffer). PNG compression happens after
+    releasing the GL locks so sibling eval workers are not blocked by CPU zlib
+    work.
 
     Serialised by ``_RENDER_LOCK`` (in-process threads) and
     ``_cross_process_render_lock`` (sibling eval workers); timed as the
@@ -966,43 +983,45 @@ def _render_views(
     diff and a per-vertex severity field look consistent. Solid callers are
     unaffected -- they never set an ``"rgba"`` array.
     """
-    pngs: list[bytes] = []
+    raw_frames: list[np.ndarray] = []
     with _RENDER_LOCK, _cross_process_render_lock(), phase(
         f"render n={len(views)}",
     ):
-        for view in views:
-            pl = pv.Plotter(off_screen=True, window_size=(width, height))
-            try:
-                pl.set_background(BACKGROUND_RGB)
-                _add_diff_shapes(pl, shapes)
-
+        pl = pv.Plotter(off_screen=True, window_size=(width, height))
+        try:
+            pl.set_background(BACKGROUND_RGB)
+            _add_diff_shapes(pl, shapes)
+            cam = pl.camera
+            cam.parallel_projection = True
+            for view in views:
                 eye, target, up = camera_placement(view, bbox_min, bbox_max)
-                cam = pl.camera
                 cam.position = tuple(map(float, eye))
                 cam.focal_point = tuple(map(float, target))
                 cam.up = tuple(map(float, up))
-                cam.parallel_projection = True
                 cam.parallel_scale = _parallel_scale_for_view(
                     bbox_min, bbox_max,
                     eye=eye, target=target, up=up,
                     window_w=width, window_h=height,
                 )
-                arr = np.asarray(
-                    pl.screenshot(return_img=True, transparent_background=False)
+                pl.reset_camera_clipping_range()
+                pl.render()
+                raw_frames.append(
+                    np.asarray(
+                        pl.screenshot(return_img=True, transparent_background=False)
+                    ).copy()
                 )
-            finally:
-                pl.close()
+        finally:
+            pl.close()
 
-            # Encode after closing the VTK context so each view is fully
-            # independent before the next plotter is created.
-            buf = io.BytesIO()
-            Image.fromarray(arr).save(buf, format="PNG", optimize=True)
-            pngs.append(buf.getvalue())
-
+    pngs: list[bytes] = []
+    for arr in raw_frames:
+        buf = io.BytesIO()
+        Image.fromarray(arr).save(buf, format="PNG", optimize=True)
+        pngs.append(buf.getvalue())
     return pngs
 
 
-def _render_turntable_frames(
+def _render_turntable_images(
     *,
     shapes: list[tuple[pv.PolyData, tuple[float, float, float], float]],
     bbox_min: np.ndarray,
@@ -1010,9 +1029,13 @@ def _render_turntable_frames(
     frames: int,
     width: int,
     height: int,
-) -> list[bytes]:
-    """Render one complete orbit around the Z axis as PNG frame bytes."""
-    pngs: list[bytes] = []
+) -> list[Image.Image]:
+    """Render one complete orbit around the Z axis as RGB PIL Images.
+
+    Reuses a single off-screen ``pv.Plotter`` with explicit
+    ``reset_camera_clipping_range()`` + ``render()`` per frame and returns PIL
+    images directly so WebP encoders avoid a per-frame PNG encode/decode cycle.
+    """
     target = (bbox_min + bbox_max) * 0.5
     diagonal = float(np.linalg.norm(bbox_max - bbox_min))
     distance = max(diagonal * DISTANCE_FACTOR, 1e-6)
@@ -1044,30 +1067,54 @@ def _render_turntable_frames(
         )
         for direction in directions
     )
+    images: list[Image.Image] = []
     with _RENDER_LOCK, _cross_process_render_lock(), phase(
         f"render turntable n={frames}",
     ):
-        for direction in directions:
-            eye = target + direction * distance
-
-            pl = pv.Plotter(off_screen=True, window_size=(width, height))
-            try:
-                pl.set_background(BACKGROUND_RGB)
-                _add_diff_shapes(pl, shapes)
-
-                cam = pl.camera
+        pl = pv.Plotter(off_screen=True, window_size=(width, height))
+        try:
+            pl.set_background(BACKGROUND_RGB)
+            _add_diff_shapes(pl, shapes)
+            cam = pl.camera
+            cam.focal_point = tuple(map(float, target))
+            cam.up = tuple(map(float, up))
+            cam.parallel_projection = True
+            cam.parallel_scale = parallel_scale
+            for direction in directions:
+                eye = target + direction * distance
                 cam.position = tuple(map(float, eye))
-                cam.focal_point = tuple(map(float, target))
-                cam.up = tuple(map(float, up))
-                cam.parallel_projection = True
-                cam.parallel_scale = parallel_scale
+                pl.reset_camera_clipping_range()
+                pl.render()
                 arr = np.asarray(
                     pl.screenshot(return_img=True, transparent_background=False)
                 )
-            finally:
-                pl.close()
+                images.append(Image.fromarray(arr).convert("RGB"))
+        finally:
+            pl.close()
+    return images
 
-            buf = io.BytesIO()
-            Image.fromarray(arr).save(buf, format="PNG", optimize=True)
-            pngs.append(buf.getvalue())
+
+def _render_turntable_frames(
+    *,
+    shapes: list[tuple[pv.PolyData, tuple[float, float, float], float]],
+    bbox_min: np.ndarray,
+    bbox_max: np.ndarray,
+    frames: int,
+    width: int,
+    height: int,
+) -> list[bytes]:
+    """Render one complete orbit around the Z axis as PNG frame bytes."""
+    images = _render_turntable_images(
+        shapes=shapes,
+        bbox_min=bbox_min,
+        bbox_max=bbox_max,
+        frames=frames,
+        width=width,
+        height=height,
+    )
+    pngs: list[bytes] = []
+    for img in images:
+        buf = io.BytesIO()
+        img.save(buf, format="PNG", optimize=True)
+        pngs.append(buf.getvalue())
     return pngs

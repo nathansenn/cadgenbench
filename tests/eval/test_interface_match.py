@@ -26,6 +26,17 @@ from pathlib import Path
 
 import pytest
 
+from cadgenbench.eval.interface_match import (
+    DEFAULT_IOU_THRESHOLD,
+    FIT_TYPES,
+    SubVolume,
+    best_iou_in_context,
+    discover_sub_volumes,
+    interface_score,
+    interface_score_iou,
+    iou_at_pose,
+)
+
 
 def _multiprocessing_available() -> bool:
     """Return ``True`` if :class:`ProcessPoolExecutor` can be created here.
@@ -41,17 +52,6 @@ def _multiprocessing_available() -> bool:
     except (OSError, ValueError, PermissionError):
         return False
     return True
-
-from cadgenbench.eval.interface_match import (
-    DEFAULT_IOU_THRESHOLD,
-    FIT_TYPES,
-    SubVolume,
-    best_iou_in_context,
-    discover_sub_volumes,
-    interface_score,
-    interface_score_iou,
-    iou_at_pose,
-)
 
 FIXTURES_DIR = Path(__file__).parent.parent / "fixtures"
 JIG_FIXTURES_ROOT = FIXTURES_DIR / "jig_metric"
@@ -325,7 +325,10 @@ class TestAggregatedScore:
         fixture_dir = JIG_FIXTURES_ROOT / test_name
         candidate = fixture_dir / candidate_rel
         got = interface_score(candidate, fixture_dir)
-        assert got == pytest.approx(expected, abs=0.005), (
+        # The soft pass/fail ramp (0.80 -> 0.95 mapped onto [0, 1]) amplifies
+        # raw IoU differences by 1 / 0.15 ≈ 6.67x, so ±0.003 cross-version
+        # OCCT/manifold3d cylinder-chord discretization maps to ~±0.020 here.
+        assert got == pytest.approx(expected, abs=0.025), (
             f"{test_name}/{candidate_rel}: expected score={expected}, "
             f"got {got:.4f}"
         )

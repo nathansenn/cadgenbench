@@ -156,11 +156,15 @@ def tessellate_step(
 
     from build123d import import_step
 
-    shape = import_step(str(step_path))
-    if shape is None or not shape.wrapped:
+    try:
+        shape = import_step(str(step_path))
+        wrapped = None if shape is None else shape.wrapped
+    except Exception as exc:
+        raise RuntimeError(f"Failed to load STEP file: {step_path}") from exc
+    if not wrapped or (hasattr(wrapped, "IsNull") and wrapped.IsNull()):
         raise RuntimeError(f"STEP file produced no geometry: {step_path}")
     return tessellate_shape(
-        shape.wrapped,
+        wrapped,
         linear_deflection_mm,
         angular_deflection_rad=angular_deflection_rad,
         parallel=parallel,

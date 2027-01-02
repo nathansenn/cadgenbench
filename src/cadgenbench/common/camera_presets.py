@@ -31,8 +31,10 @@ with a 30 degree vertical field of view, matching tcv's framing.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
-import numpy as np
+if TYPE_CHECKING:
+    import numpy as np
 
 CAMERA_PRESETS: frozenset[str] = frozenset(
     ("front", "rear", "left", "right", "top", "bottom", "iso")
@@ -109,6 +111,8 @@ def camera_placement(
         raise ValueError(
             f"Unknown camera preset: {preset!r}. Valid: {sorted(CAMERA_PRESETS)}"
         )
+    import numpy as np
+
     p = PRESETS[preset]
     bbox_min = np.asarray(bbox_min, dtype=np.float64)
     bbox_max = np.asarray(bbox_max, dtype=np.float64)

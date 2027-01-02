@@ -5,8 +5,6 @@ import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import pytest
-
 from cadgenbench.baseline.types import AgentConfig, AgentResult, CodeExecution, TurnRecord
 from cadgenbench.baseline.agent import (
     _has_done_signal,
@@ -194,6 +192,24 @@ class TestExecuteCode:
         exe = execute_code("import time; time.sleep(10)", tmp_path, timeout=1)
         assert not exe.success
         assert "timed out" in exe.stderr.lower()
+
+    def test_timeout_bytes_streams_coerced_to_str(self, tmp_path: Path) -> None:
+        import subprocess
+
+        err = subprocess.TimeoutExpired(
+            cmd=["python"],
+            timeout=1,
+            output=b"x" * 3500,
+            stderr=b"partial trace\n",
+        )
+        with patch("cadgenbench.baseline.agent.subprocess.run", side_effect=err):
+            exe = execute_code("pass", tmp_path, timeout=1)
+        assert not exe.success
+        assert isinstance(exe.stdout, str)
+        assert isinstance(exe.stderr, str)
+        assert "partial trace" in exe.stderr
+        feedback = format_execution_feedback(exe, tmp_path)
+        assert "FAILED" in feedback[0]["text"]
 
     def test_script_cleaned_up(self, tmp_path: Path) -> None:
         execute_code("print(1)", tmp_path, script_index=0)
